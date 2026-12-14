@@ -35,22 +35,43 @@ if not st.session_state.authenticated:
     st.stop()
 
 # ==========================================
-# 2. الواجهة الرئيسية للمنصة بعد تسجيل الدخول
+# 2. تهيئة الذاكرة والقائمة الجانبية
 # ==========================================
+if "processed_days" not in st.session_state:
+    st.session_state.processed_days = {}
+if "cleared_days" not in st.session_state:
+    st.session_state.cleared_days = set()
+if "uploader_key" not in st.session_state:
+    st.session_state.uploader_key = 0
+
 with st.sidebar:
     st.success("مرحباً، **Ahmedhassan** 👋")
-    if st.button("تسجيل الخروج"):
+    if st.button("تسجيل الخروج", use_container_width=True):
         st.session_state.authenticated = False
         st.rerun()
+        
     st.divider()
     st.info("📌 **طريقة العمل اليومي:**\n1. ارفع ملف `Trial Balance.pdf` اليومي.\n2. اضغط زر الترجمة والترحيل.\n3. حمّل ملف الإكسل المحدّث.")
+    
+    st.divider()
+    st.subheader("🧹 تفريغ أيام من الإكسل الأساسي")
+    st.caption("استخدم هذا الخيار إذا أردت مسح بيانات سابقة مسجلة مسبقاً في ملف الإكسل (مثل يوم 12 و 13):")
+    excel_days_to_clear = st.multiselect(
+        "اختر أرقام الأيام لتفريغها في الإكسل:",
+        options=list(range(1, 32)),
+        default=[]
+    )
+    if st.button("🧹 تفريغ الأيام المختارة في الإكسل", use_container_width=True):
+        for d in excel_days_to_clear:
+            st.session_state.processed_days.pop(d, None)
+            st.session_state.cleared_days.add(d)
+        st.rerun()
 
 st.title("🏨 منصة ترحيل Trial Balance إلى Income Journal")
 st.markdown("ارفع ملف **Trial Balance (PDF)** اليومي، ليتم استخراج الأكواد وترجمتها وترحيلها تلقائياً إلى اليوم المطابق في ملف الإكسل.")
 
 MASTER_XLSX = "master_income.xlsx"
 
-# دالة استخراج الأكواد والتاريخ من ملف Trial Balance PDF
 def parse_trial_balance(pdf_file):
     text = ""
     with pdfplumber.open(pdf_file) as pdf:
@@ -59,7 +80,6 @@ def parse_trial_balance(pdf_file):
             if t:
                 text += "\n" + t
 
-    # استخراج التاريخ (مثال: Date: 12-12-26)
     date_match = re.search(r"Date:\s*(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})", text)
     if not date_match:
         date_match = re.search(r"(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})", text)
@@ -80,7 +100,6 @@ def parse_trial_balance(pdf_file):
             return float(m.group(1).replace(" ", "").replace(",", ""))
         return 0.0
 
-    # تجميع البنود المحاسبية بدقة مطابقة لورقة Income Journal
     transet_rev = round(get_code_val("1001") + get_code_val("1011") + get_code_val("1012") + get_code_val("1014"), 2)
     bfast_rev = round(get_code_val("2002") + get_code_val("2011"), 2)
     lunch_rev = round(get_code_val("2004"), 2)
@@ -121,17 +140,18 @@ def parse_trial_balance(pdf_file):
         "MASTER": master,
     }
 
-if "processed_days" not in st.session_state:
-    st.session_state.processed_days = {}
-
 if not os.path.exists(MASTER_XLSX):
     st.error("⚠️ ملف الإكسل الأساسي (`master_income.xlsx`) غير موجود في المستودع. يرجى رفعه إلى GitHub أولاً.")
     st.stop()
 
+# ==========================================
+# 3. قسم رفع الملفات
+# ==========================================
 uploaded_pdfs = st.file_uploader(
     "📤 ارفع ملف أو أكثر من تقارير Trial Balance (PDF):",
     type=["pdf"],
-    accept_multiple_files=True
+    accept_multiple_files=True,
+    key=f"uploader_{st.session_state.uploader_key}"
 )
 
 if uploaded_pdfs:
@@ -140,15 +160,49 @@ if uploaded_pdfs:
             data = parse_trial_balance(pdf)
             if data["اليوم"]:
                 st.session_state.processed_days[data["اليوم"]] = data
+                st.session_state.cleared_days.discard(data["اليوم"])
             else:
                 st.error(f"لم يتم التعرف على التاريخ داخل الملف: {pdf.name}")
         st.success("✅ تمت قراءة الملفات وترحيل الأرقام بنجاح!")
+        st.rerun()
 
-if st.session_state.processed_days:
-    st.subheader("📋 جدول البيانات المترجمة من ملفات PDF:")
-    summary_df = pd.DataFrame(list(st.session_state.processed_days.values())).sort_values(by="اليوم")
-    st.dataframe(summary_df, use_container_width=True)
+# ==========================================
+# 4. عرض الجدول + أزرار الحذف المباشرة + التصدير
+# ==========================================
+if st.session_state.processed_days or st.session_state.cleared_days:
+    if st.session_state.processed_days:
+        st.subheader("📋 جدول البيانات المترجمة من ملفات PDF:")
+        summary_df = pd.DataFrame(list(st.session_state.processed_days.values())).sort_values(by="اليوم")
+        st.dataframe(summary_df, use_container_width=True)
 
+        # أزرار التحكم والحذف المباشرة تحت الجدول
+        st.markdown("#### ⚙️ التحكم بالسجل المرفوع:")
+        ctrl_col1, ctrl_col2, ctrl_col3 = st.columns([1.5, 1, 1.5])
+        
+        with ctrl_col1:
+            day_to_delete = st.selectbox(
+                "اختر يوماً لحذفه:",
+                options=sorted(list(st.session_state.processed_days.keys())),
+                format_func=lambda x: f"يوم {x} ({st.session_state.processed_days[x]['اسم_الملف']})",
+                label_visibility="collapsed"
+            )
+        with ctrl_col2:
+            if st.button("🗑️ حذف يوم محدد", use_container_width=True):
+                st.session_state.processed_days.pop(day_to_delete, None)
+                st.session_state.cleared_days.add(day_to_delete)
+                st.session_state.uploader_key += 1
+                st.rerun()
+        with ctrl_col3:
+            if st.button("🔄 مسح جميع الأيام المرفوعة وإعادة البدء", use_container_width=True):
+                for d in list(st.session_state.processed_days.keys()):
+                    st.session_state.cleared_days.add(d)
+                st.session_state.processed_days = {}
+                st.session_state.uploader_key += 1
+                st.rerun()
+
+    st.divider()
+
+    # تجهيز ملف الإكسل للتصدير
     wb = openpyxl.load_workbook(MASTER_XLSX)
     ws = wb["Income Journal"]
 
@@ -171,6 +225,16 @@ if st.session_state.processed_days:
         "MASTER": 27,             # AA
     }
 
+    # تصفير الأيام المحذوفة
+    for day_num in st.session_state.cleared_days:
+        for row_idx in range(6, 37):
+            cell_val = ws.cell(row=row_idx, column=1).value
+            if cell_val is not None and int(float(cell_val)) == day_num:
+                for col_idx in col_mapping.values():
+                    ws.cell(row=row_idx, column=col_idx).value = None
+                break
+
+    # كتابة الأيام المرفوعة
     for day_num, data in st.session_state.processed_days.items():
         for row_idx in range(6, 37):
             cell_val = ws.cell(row=row_idx, column=1).value
