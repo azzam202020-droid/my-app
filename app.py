@@ -55,13 +55,13 @@ with st.sidebar:
     
     st.divider()
     st.subheader("🧹 تفريغ أيام من الإكسل الأساسي")
-    st.caption("استخدم هذا الخيار إذا أردت مسح بيانات سابقة مسجلة مسبقاً في ملف الإكسل (مثل يوم 12 و 13):")
+    st.caption("يمسح جميع بيانات اليوم بالكامل (بما في ذلك B.TFR والبطاقات وورقة VAT) مع الحفاظ على المعادلات:")
     excel_days_to_clear = st.multiselect(
-        "اختر أرقام الأيام لتفريغها في الإكسل:",
+        "اختر أرقام الأيام لتفريغها بالكامل:",
         options=list(range(1, 32)),
         default=[]
     )
-    if st.button("🧹 تفريغ الأيام المختارة في الإكسل", use_container_width=True):
+    if st.button("🧹 تفريغ الأيام المختارة بالكامل", use_container_width=True):
         for d in excel_days_to_clear:
             st.session_state.processed_days.pop(d, None)
             st.session_state.cleared_days.add(d)
@@ -140,6 +140,39 @@ def parse_trial_balance(pdf_file):
         "MASTER": master,
     }
 
+# دالة لتفريغ صف اليوم بالكامل دون المساس بالمعادلات وأرقام الأيام
+def clear_day_completely(wb, day_num):
+    # 1. تفريغ السطر في ورقة Income Journal (أعمدة الإدخال 2..18 و 21..33 و 38..44)
+    if "Income Journal" in wb.sheetnames:
+        ws = wb["Income Journal"]
+        input_cols = list(range(2, 19)) + list(range(21, 34)) + list(range(38, 45))
+        for row_idx in range(6, 37):
+            cell_val = ws.cell(row=row_idx, column=1).value
+            if cell_val is not None and int(float(cell_val)) == day_num:
+                for col_idx in input_cols:
+                    cell = ws.cell(row=row_idx, column=col_idx)
+                    # عدم مسح الخلايا التي تحتوي على معادلات
+                    if not (isinstance(cell.value, str) and cell.value.startswith("=")):
+                        cell.value = None
+                break
+
+    # 2. تفريغ السطر في ورقة Income Journal Vat (إن وجدت)
+    for sname in wb.sheetnames:
+        if "vat" in sname.lower():
+            ws_vat = wb[sname]
+            for row_idx in range(5, 37):
+                cell_val = ws_vat.cell(row=row_idx, column=1).value
+                if cell_val is not None:
+                    try:
+                        if int(float(cell_val)) == day_num:
+                            for col_idx in range(2, 27):
+                                cell = ws_vat.cell(row=row_idx, column=col_idx)
+                                if not (isinstance(cell.value, str) and cell.value.startswith("=")):
+                                    cell.value = None
+                            break
+                    except ValueError:
+                        pass
+
 if not os.path.exists(MASTER_XLSX):
     st.error("⚠️ ملف الإكسل الأساسي (`master_income.xlsx`) غير موجود في المستودع. يرجى رفعه إلى GitHub أولاً.")
     st.stop()
@@ -175,7 +208,6 @@ if st.session_state.processed_days or st.session_state.cleared_days:
         summary_df = pd.DataFrame(list(st.session_state.processed_days.values())).sort_values(by="اليوم")
         st.dataframe(summary_df, use_container_width=True)
 
-        # أزرار التحكم والحذف المباشرة تحت الجدول
         st.markdown("#### ⚙️ التحكم بالسجل المرفوع:")
         ctrl_col1, ctrl_col2, ctrl_col3 = st.columns([1.5, 1, 1.5])
         
@@ -200,9 +232,11 @@ if st.session_state.processed_days or st.session_state.cleared_days:
                 st.session_state.uploader_key += 1
                 st.rerun()
 
+    if st.session_state.cleared_days:
+        st.info(f"🧹 الأيام المحددة للتفريغ الكامل في ملف الإكسل عند التحميل: **{sorted(list(st.session_state.cleared_days))}**")
+
     st.divider()
 
-    # تجهيز ملف الإكسل للتصدير
     wb = openpyxl.load_workbook(MASTER_XLSX)
     ws = wb["Income Journal"]
 
@@ -225,17 +259,13 @@ if st.session_state.processed_days or st.session_state.cleared_days:
         "MASTER": 27,             # AA
     }
 
-    # تصفير الأيام المحذوفة
+    # 1. تفريغ الأيام المحذوفة بالكامل في جميع الأوراق
     for day_num in st.session_state.cleared_days:
-        for row_idx in range(6, 37):
-            cell_val = ws.cell(row=row_idx, column=1).value
-            if cell_val is not None and int(float(cell_val)) == day_num:
-                for col_idx in col_mapping.values():
-                    ws.cell(row=row_idx, column=col_idx).value = None
-                break
+        clear_day_completely(wb, day_num)
 
-    # كتابة الأيام المرفوعة
+    # 2. تفريغ السطر أولاً ثم كتابة البيانات الجديدة للأيام المرفوعة (لضمان عدم بقاء أي أرقام قديمة مثل B.TFR)
     for day_num, data in st.session_state.processed_days.items():
+        clear_day_completely(wb, day_num)
         for row_idx in range(6, 37):
             cell_val = ws.cell(row=row_idx, column=1).value
             if cell_val is not None and int(float(cell_val)) == day_num:
